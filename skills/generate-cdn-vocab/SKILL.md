@@ -42,6 +42,7 @@ description: 生成 CDN/网络/通信工程领域的英语词汇学习材料，�
   - `E:\CDN-vocabulary\cache\__vocab_cache.json` — 历史已生成词库（`scripts/append_cache.ps1` 自动维护）
   - `scripts/__category_map.json` — CDN/网络/通信参考词库（统一数据源），将所有词按六大类别组织。`check_dupes.ps1` 通过 `-Category` 参数可按分类筛选，不指定时从全部类别合并提取。
 - **本机装有企业端点防护（EDR/DLP）**，会自动把脚本写入到 `E:\` 下的 `.docx` 文件包装成 `%TSD-Header-###` 静态加密容器。生成的文件用户能在 Word 中正常打开，不需要做任何特殊解封操作。
+- **调用脚本使用 `-NoProfile` 而非 `-ExecutionPolicy Bypass`**：本机 `CurrentUser` 执行策略为 `RemoteSigned`，本地脚本本就可以直接运行，`-ExecutionPolicy Bypass` 是多余的，且会被 Claude Code 权限分类器标记为 `Security Weaken` 阻塞工具调用。**所有脚本调用统一用 `powershell -NoProfile -File "scripts/xxx.ps1" ...`**（`-NoProfile` 是中性参数，不触发安全标记）。本 skill 内所有命令示例均已按此约定书写，不要改回 `-ExecutionPolicy Bypass`。
 
 ## 输出要求
 
@@ -95,7 +96,7 @@ description: 生成 CDN/网络/通信工程领域的英语词汇学习材料，�
 **直接使用 `-Count` + `-Category` 参数一次完成选取**，脚本会自动从词池中筛选目标分类的词，排除缓存中已有的，随机返回 N 个：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File "scripts/check_dupes.ps1" -CachePath "E:\CDN-vocabulary\cache\__vocab_cache.json" -Category "客户交流" -Count N
+powershell -NoProfile -File "scripts/check_dupes.ps1" -CachePath "E:\CDN-vocabulary\cache\__vocab_cache.json" -Category "客户交流" -Count N
 ```
 
 分类参数值必须是以下六者之一（与 `__category_map.json` 的键名一致）：
@@ -109,7 +110,7 @@ powershell -ExecutionPolicy Bypass -File "scripts/check_dupes.ps1" -CachePath "E
 **备选方案（当分类词不足或需要手动指定时）**：Claude 自行挑选候选词，用 `-Words` + `-Category` 传给脚本校验（此时 `-Category` 用于过滤 SUGGEST 推荐词）：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File "scripts/check_dupes.ps1" -CachePath "E:\CDN-vocabulary\cache\__vocab_cache.json" -Category "客户交流" -Words "word1,word2,word3,..."
+powershell -NoProfile -File "scripts/check_dupes.ps1" -CachePath "E:\CDN-vocabulary\cache\__vocab_cache.json" -Category "客户交流" -Words "word1,word2,word3,..."
 ```
 
 - 输出 `OK`（exit 0）→ 全部通过，进入 Step 2。
@@ -122,7 +123,7 @@ powershell -ExecutionPolicy Bypass -File "scripts/check_dupes.ps1" -CachePath "E
 **必须使用 PowerShell 工具（非 Bash）调用**，因为 Bash 工具在 Windows 上调用 `powershell.exe` 时 stdout 可能被截断，导致无输出被误判。
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File "scripts/check_dupes.ps1" -CachePath "E:\CDN-vocabulary\cache\__vocab_cache.json" -Count N
+powershell -NoProfile -File "scripts/check_dupes.ps1" -CachePath "E:\CDN-vocabulary\cache\__vocab_cache.json" -Count N
 ```
 
 - 输出 `PICKED: word1, word2, ..., wordN`（exit 0）→ 直接得到 N 个不重复的 CDN 词汇，进入 Step 2 为这些词准备完整释义信息。
@@ -133,7 +134,7 @@ powershell -ExecutionPolicy Bypass -File "scripts/check_dupes.ps1" -CachePath "E
 **备选方案（当词池耗尽或用户指定手动词汇时）**：由 Claude 挑选候选词，传给脚本校验：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File "scripts/check_dupes.ps1" -CachePath "E:\CDN-vocabulary\cache\__vocab_cache.json" -Words "word1,word2,word3,..."
+powershell -NoProfile -File "scripts/check_dupes.ps1" -CachePath "E:\CDN-vocabulary\cache\__vocab_cache.json" -Words "word1,word2,word3,..."
 ```
 
 - 输出 `OK`（exit 0）→ 全部通过，进入 Step 2。
@@ -221,7 +222,7 @@ JSON 结构（**统一格式**，docx 与 html 共用）：
 #### 2b. 调用 build_all.ps1 一次性完成生成 + 缓存 + 清理
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File "scripts/build_all.ps1" `
+powershell -NoProfile -File "scripts/build_all.ps1" `
   -InputJson "scripts/cdn_input.json" `
   -OutputDir "E:\CDN-vocabulary\docx" `
   -HtmlDir "E:\CDN-vocabulary\html" `
@@ -273,7 +274,7 @@ HTML 生成时，`build_html.ps1` 会通过 Google Translate TTS 为每个词汇
 
 5. **用户指定分类时仍用 `-Count` 随机抽取**（已于 2026-07-21 修复）：`check_dupes.ps1` 现已支持 `-Category` 参数，可指定分类直接选取（如 `-Category "客户交流" -Count 5`）。脚本依赖 `scripts/__category_map.json` 分类映射文件。若映射文件中不存在该分类，脚本会报错并列出可用分类名。
 
-6. **嵌套 PowerShell 调用导致中文参数乱码**：通过 `powershell -Command "powershell -File check_dupes.ps1 -Category '客户交流' ..."` 这种**双层嵌套**方式调用时，内层参数会经过 cmd/CNDLL 的命令行重组，UTF-8 中文被系统 ANSI 代码页（CP936）破坏成乱码，导致 `Category '瀹㈡埛浜ゆ祦' not found` 报错。**永远只单层调用**：`powershell -ExecutionPolicy Bypass -File "scripts/check_dupes.ps1" -CachePath "..." -Category "客户交流" -Count N`。从 PowerShell 工具或 Git Bash 直接发起单层调用均不受影响。
+6. **嵌套 PowerShell 调用导致中文参数乱码**：通过 `powershell -Command "powershell -File check_dupes.ps1 -Category '客户交流' ..."` 这种**双层嵌套**方式调用时，内层参数会经过 cmd/CNDLL 的命令行重组，UTF-8 中文被系统 ANSI 代码页（CP936）破坏成乱码，导致 `Category '瀹㈡埛浜ゆ祦' not found` 报错。**永远只单层调用**：`powershell -NoProfile -File "scripts/check_dupes.ps1" -CachePath "..." -Category "客户交流" -Count N`。从 PowerShell 工具或 Git Bash 直接发起单层调用均不受影响。
 
 ## 排版说明（已在 build_all.ps1 中实现，不需要 Claude 重新做）
 
@@ -289,15 +290,21 @@ HTML 生成时，`build_html.ps1` 会通过 Google Translate TTS 为每个词汇
 
 ## 页内闪卡复习（HTML 内嵌）
 
-每次生成的 HTML 页面底部自带"Flashcard Review"区域，无需额外步骤。
+每次生成的 HTML 页面底部自带 "Flashcard Review" 区域，无需额外步骤。提供两个复习入口：
+
+| 入口 | 范围 | 规则 |
+|------|------|------|
+| **History Review** | 全部历史词汇（`__word_archive.json`） | 按 SM-2 due 过滤，最多 50 张；due>50 时自动出现 "Review all" 按钮放开上限 |
+| **Today Review** | 仅当前页面生成的那批词汇 | 全量回顾，不看 due、不设 50 张上限 |
 
 ### 工作原理
 
-- 页面加载时从 `__word_archive.json`（含本次新词）读取所有历史词汇，结合 SM-2 算法筛选到期词
+- 页面加载时从 `__word_archive.json`（含本次新词）读取所有历史词汇
 - SM-2 调度数据存储在浏览器 localStorage 中（`cdn_sm2_schedule` key）
-- 点击 "Start Review" 进入闪卡模式：正面显示单词+音标+分类+音频，点击/Space 翻面显示释义+例句
+- 进入闪卡模式：正面显示单词+音标+分类+音频，点击/Space 翻面显示释义+例句
 - ← 不认识 / → 已掌握，实时统计正确率
 - 复习进度仅保存在当前浏览器中，不跨设备同步
+- 两个模式共用同一份 SM-2 排期，复习进度跨模式、跨 HTML 文件一致
 
 ### 存档机制
 
@@ -336,9 +343,23 @@ Dashboard 右侧有三个管理按钮：
 
 ### Done/Mastered 全局统一
 
-- "Done" 按钮的状态现在全局共享（key: `cdn_vocab_mastered`，不再是 per-timestamp），在一个 HTML 中标记的 "Done" 在其他 HTML 文件中也会显示
-- 取消 "Done" 不再删除 SM-2 调度记录（保留复习历史）
-- 标记 "Done" 自动调用 `sm2(4)` 标记为已掌握
+- "Done" 按钮的状态全局共享（key: `cdn_vocab_mastered`，不再是 per-timestamp），在一个 HTML 中标记的 "Done" 在其他 HTML 文件中也会显示
+- 标记 "Done" 自动调用 `sm2(4)` 标记为已掌握（`nextReview` 排到未来，due 数减少）
+- 取消 "Done" 把该词的 `nextReview` 设为今天，使其立即重新进入 due 池；同时**保留** interval/easeFactor/repetitions 复习进度，不丢 SM-2 间隔
+
+## 全量重置（Reset.bat）
+
+`E:\CDN-vocabulary\reset.bat` 是首次生成词汇时自动创建的一键重置脚本，用于清空所有学习数据（文件 + 浏览器进度）。用法：
+
+- **双击** `reset.bat` 运行（或命令行执行）
+- 会弹出**两次 Y/N 确认**（防止误删），任一取消则终止、不触碰任何文件
+- 确认后执行：
+  1. 删除 `docx\`、`html\`、`cache\` 下的所有文件（含 .docx、.html、`__vocab_cache.json`、`__word_archive.json`、`audio_cache` 音频缓存）
+  2. 重建这三个空目录
+  3. 生成 `reset_localstorage.html` 并自动用浏览器打开，清除浏览器 localStorage 中的学习进度（`cdn_vocab_mastered`、`cdn_sm2_schedule`）
+- 结束后 `E:\CDN-vocabulary\` 恢复初始状态，下次生成会重新创建词库缓存
+
+> 仅想清空浏览器学习进度、不删文件：在任意 HTML 页面 Dashboard 右上角点 "Reset" 按钮即可（需二次确认）。
 
 ## 并行生成
 
@@ -349,7 +370,7 @@ Dashboard 右侧有三个管理按钮：
 `scripts/dedup_map.ps1` 一次性检查并清理 `__category_map.json` 中的重复词条：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File "scripts/dedup_map.ps1" -MapPath "scripts/__category_map.json"
+powershell -NoProfile -File "scripts/dedup_map.ps1" -MapPath "scripts/__category_map.json"
 ```
 
 - 报告每个分类的原始/唯一词数

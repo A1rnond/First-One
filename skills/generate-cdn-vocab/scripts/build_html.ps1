@@ -87,50 +87,7 @@ function Get-Meanings($item) {
     return @()
 }
 
-function Get-AudioBase64([string]$text, [string]$lang) {
-    $safeName = ($text -replace '[^\w\- ]', '' -replace '\s+', '_').ToLower()
-    $cacheDir = Join-Path $AudioCacheDir "cdn_vocab_$stamp"
-    $cacheFile = Join-Path $cacheDir "$safeName`_$lang.mp3"
-
-    # Try cache first (also check legacy flat path for existing cached files)
-    $legacyFile = Join-Path $AudioCacheDir "$safeName`_$lang.mp3"
-    if (Test-Path -LiteralPath $cacheFile) {
-        try {
-            $bytes = [System.IO.File]::ReadAllBytes($cacheFile)
-            if ($bytes.Length -gt 200) { return [Convert]::ToBase64String($bytes) }
-        } catch {}
-    } elseif (Test-Path -LiteralPath $legacyFile) {
-        # Migrate from flat cache to timestamped subdirectory
-        try {
-            if (-not (Test-Path -LiteralPath $cacheDir)) {
-                New-Item -ItemType Directory -Path $cacheDir -Force | Out-Null
-            }
-            Move-Item -LiteralPath $legacyFile -Destination $cacheFile -Force
-            $bytes = [System.IO.File]::ReadAllBytes($cacheFile)
-            if ($bytes.Length -gt 200) { return [Convert]::ToBase64String($bytes) }
-        } catch {}
-    }
-
-    # Fetch from Google TTS
-    try {
-        $encoded = [uri]::EscapeDataString($text)
-        $url = "https://translate.google.com/translate_tts?ie=UTF-8&tl=$lang&client=tw-ob&q=$encoded"
-        $ProgressPreference = "SilentlyContinue"
-        $bytes = (Invoke-WebRequest -Uri $url -TimeoutSec 10 -UseBasicParsing -UserAgent "Mozilla/5.0").Content
-        if ($bytes.Length -gt 200) {
-            try {
-                if (-not (Test-Path -LiteralPath $cacheDir)) {
-                    New-Item -ItemType Directory -Path $cacheDir -Force | Out-Null
-                }
-                [System.IO.File]::WriteAllBytes($cacheFile, $bytes)
-            } catch {}
-            return [Convert]::ToBase64String($bytes)
-        }
-        return $null
-    } catch {
-        return $null
-    }
-}
+$stamp = if ($FileStamp) { $FileStamp } else { (Get-Date).ToString("yyyyMMdd_HHmmss") }
 
 $raw = Get-Content -LiteralPath $InputJson -Raw -Encoding UTF8
 $data = $raw | ConvertFrom-Json
@@ -176,6 +133,103 @@ $currentBatchJson = $currentBatchJson -replace '</', '<\/'
 # audio map: word -> {us, uk} for current batch (used in review mode)
 $audioMap = @{}
 
+# --- Parallel fetch of TTS audio for current batch ---
+# Moved to bottom of script (after $stamp is set). Each runspace handles one (word, lang) pair.
+# Pure ASCII input (word + lang), no Chinese, so runspace serialization issues don't apply.
+$runspacePool = [runspacefactory]::CreateRunspacePool(1, 8)
+$runspacePool.ApartmentState = "MTA"
+$runspacePool.ThreadOptions = "ReuseThread"
+$runspacePool.Open()
+
+$fetchScript = {
+    param($text, $lang, $audioCacheDir, $stamp)
+    try {
+        $safeName = ($text -replace '[^\w\- ]', '' -replace '\s+', '_').ToLower()
+        $cacheDir = Join-Path $audioCacheDir "cdn_vocab_$stamp"
+        $cacheFile = Join-Path $cacheDir "$safeName`_$lang.mp3"
+
+        # cache hit
+        if (Test-Path -LiteralPath $cacheFile) {
+            try {
+                $bytes = [System.IO.File]::ReadAllBytes($cacheFile)
+                if ($bytes.Length -gt 200) { return @{word=$text; lang=$lang; b64=[Convert]::ToBase64String($bytes)} }
+            } catch {}
+        }
+        $legacyFile = Join-Path $audioCacheDir "$safeName`_$lang.mp3"
+        if (Test-Path -LiteralPath $legacyFile) {
+            try {
+                if (-not (Test-Path -LiteralPath $cacheDir)) {
+                    New-Item -ItemType Directory -Path $cacheDir -Force | Out-Null
+                }
+                Move-Item -LiteralPath $legacyFile -Destination $cacheFile -Force
+                $bytes = [System.IO.File]::ReadAllBytes($cacheFile)
+                if ($bytes.Length -gt 200) { return @{word=$text; lang=$lang; b64=[Convert]::ToBase64String($bytes)} }
+            } catch {}
+        }
+
+        # fetch from Google TTS
+        try {
+            $encoded = [uri]::EscapeDataString($text)
+            $url = "https://translate.google.com/translate_tts?ie=UTF-8&tl=$lang&client=tw-ob&q=$encoded"
+            $ProgressPreference = "SilentlyContinue"
+            $bytes = (Invoke-WebRequest -Uri $url -TimeoutSec 10 -UseBasicParsing -UserAgent "Mozilla/5.0").Content
+            if ($bytes.Length -gt 200) {
+                try {
+                    if (-not (Test-Path -LiteralPath $cacheDir)) {
+                        New-Item -ItemType Directory -Path $cacheDir -Force | Out-Null
+                    }
+                    [System.IO.File]::WriteAllBytes($cacheFile, $bytes)
+                } catch {}
+                return @{word=$text; lang=$lang; b64=[Convert]::ToBase64String($bytes)}
+            }
+            return @{word=$text; lang=$lang; b64=$null}
+        } catch {
+            return @{word=$text; lang=$lang; b64=$null}
+        }
+    } catch {
+        return @{word=$text; lang=$lang; b64=$null; err=$_.Exception.Message}
+    }
+}
+
+$jobs = @()
+foreach ($it in $items) {
+    foreach ($lang in @('en','en-GB')) {
+        $ps = [powershell]::Create()
+        $ps.RunspacePool = $runspacePool
+        [void]$ps.AddScript($fetchScript).AddArgument([string]$it.word).AddArgument([string]$lang).AddArgument([string]$AudioCacheDir).AddArgument([string]$stamp)
+        $jobs += @{ Pipe = $ps; Handle = $ps.BeginInvoke(); Word = $it.word; Lang = $lang }
+    }
+}
+
+Write-Host "  Fetching audio in parallel ($($jobs.Count) requests across $($items.Count) words)..."
+foreach ($j in $jobs) {
+    try {
+        $result = @($j.Pipe.EndInvoke($j.Handle))
+        if ($j.Pipe.HadErrors) {
+            foreach ($err in $j.Pipe.Streams.Error) { Write-Warning "  inner[$($j.Word)/$($j.Lang)]: $err" }
+        }
+        if ($result.Count -gt 0 -and $null -ne $result[0]) {
+            $r = $result[0]
+            $wordKey = [string]$r.word
+            if (-not $audioMap.ContainsKey($wordKey)) { $audioMap[$wordKey] = @{us=$null; uk=$null} }
+            $entry = $audioMap[$wordKey]
+            if ($r.lang -eq 'en')    { $entry.us = $r.b64 }
+            if ($r.lang -eq 'en-GB') { $entry.uk = $r.b64 }
+        } else {
+            Write-Warning "  empty result for $($j.Word)/$($j.Lang)"
+        }
+    } catch {
+        Write-Warning "Audio fetch job failed: $_"
+    } finally {
+        $j.Pipe.Dispose()
+    }
+}
+$runspacePool.Close()
+$runspacePool.Dispose()
+Write-Host "  Audio fetch complete."
+
+# audio map: word -> {us, uk} for current batch (used in review mode)
+
 # Load cached audio for archive words (no network fetch — read-only from cache)
 function Get-CachedAudio([string]$text) {
     $safeName = ($text -replace '[^\w\- ]', '' -replace '\s+', '_').ToLower()
@@ -202,10 +256,8 @@ if (-not (Test-Path -LiteralPath $OutputDir)) {
     New-Item -ItemType Directory -Path $OutputDir -Force | Out-Null
 }
 
-$stamp = if ($FileStamp) { $FileStamp } else { (Get-Date).ToString("yyyyMMdd_HHmmss") }
 $dateIso = (Get-Date).ToString("yyyy-MM-dd")
 $outFile = Join-Path $OutputDir ("cdn_vocab_" + $stamp + ".html")
-
 $sb = New-Object System.Text.StringBuilder
 
 [void]$sb.AppendLine('<div style="font-family:''Segoe UI'',''Helvetica Neue'',Arial,sans-serif;color:#202124;line-height:1.6;background:#F8F9FA;padding:32px 28px;">')
@@ -298,12 +350,10 @@ foreach ($it in $items) {
     [void]$sb.AppendLine('    <button onclick="toggleMastered(this)" style="font-size:11px;padding:3px 10px;border-radius:3px;border:1px solid #dadce0;background:#f5f5f5;color:#888;cursor:pointer;font-weight:600;" class="done-btn">Done</button>')
     [void]$sb.AppendLine('  </div>')
 
-    # Audio players (Base64 inline from Google TTS)
-    $pct = [Math]::Round($idx / $items.Count * 100)
-    Write-Host "  [$idx/$($items.Count)] $pct% - Fetching audio for: $word"
-    $usB64 = Get-AudioBase64 -text $it.word -lang "en"
-    $ukB64 = Get-AudioBase64 -text $it.word -lang "en-GB"
-    $audioMap[$it.word] = @{us=$usB64; uk=$ukB64}
+    # Audio players (Base64 inline, pre-fetched in parallel above)
+    $audio = if ($audioMap.ContainsKey($it.word)) { $audioMap[$it.word] } else { @{us=$null; uk=$null} }
+    $usB64 = $audio.us
+    $ukB64 = $audio.uk
 
     if ($usB64 -or $ukB64) {
         [void]$sb.AppendLine('  <div style="margin:8px 0 0 0;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">')

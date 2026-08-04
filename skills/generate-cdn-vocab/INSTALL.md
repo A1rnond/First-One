@@ -61,24 +61,35 @@
 ```
 generate-cdn-vocab/
 ├── SKILL.md                      # skill 主指令文件（Claude 读取此文件理解任务）
+├── INSTALL.md                    # 安装与使用指南
 └── scripts/
     ├── __category_map.json       # 词库数据源（六大类别，数千词汇）
+    ├── __expand_cdn.json         # CDN基础分类扩展词
+    ├── __expand_comm.json        # 客户交流分类扩展词
+    ├── __expand_ts.json          # 问题排查分类扩展词
+    ├── __expand_pool.ps1         # 词库扩展工具（合并扩展词）
     ├── check_dupes.ps1           # 去重校验 + 智能选词
-    ├── build_all.ps1             # 一键构建入口（调下面4个脚本）
+    ├── build_all.ps1             # 一键构建入口（调下面脚本）
     ├── build_docx.ps1            # 生成 .docx 文档
-    ├── build_html.ps1            # 生成 Confluence HTML 片段
+    ├── build_html.ps1            # 生成 Confluence HTML 片段（含闪卡复习）
     ├── append_cache.ps1          # 将新词追加到缓存文件
-    ├── cleanup.ps1               # 清理临时 JSON 文件
-    └── __expand_pool.ps1         # 词库扩展工具（维护用）
+    ├── archive_words.ps1         # 将词条存档到 __word_archive.json（供闪卡）
+    ├── validate_input.ps1        # 生成前校验 JSON 结构
+    ├── dedup_map.ps1             # 词库去重维护
+    └── cleanup.ps1               # 清理临时 JSON 文件
 ```
 
 ### 运行时产生的文件（不在 skill 目录内）
 
-| 文件 | 路径 | 说明 |
+| 文件/目录 | 路径 | 说明 |
 |------|------|------|
 | `__vocab_cache.json` | `E:\CDN-vocabulary\cache\` | 历史已生成词库，自动维护，用于去重 |
+| `__word_archive.json` | `E:\CDN-vocabulary\cache\` | 完整词条存档（供闪卡/仪表盘） |
+| `audio_cache\` | `E:\CDN-vocabulary\cache\` | 英美发音音频缓存（Base64 内嵌到 HTML） |
 | `CDN词汇_YYYYMMDD_HHMMSS.docx` | `E:\CDN-vocabulary\docx\` | 生成的 Word 文档 |
 | `cdn_vocab_YYYYMMDD_HHMMSS.html` | `E:\CDN-vocabulary\html\` | 生成的 HTML 片段 |
+| `reset.bat` | `E:\CDN-vocabulary\` | 一键全量重置脚本 |
+| `reset_localstorage.html` | `E:\CDN-vocabulary\` | 重置时生成的临时页，用于清浏览器进度 |
 | `cdn_input.json` | `scripts/` | 临时 JSON（生成后自动删除） |
 
 ## 5. 使用方法
@@ -157,7 +168,7 @@ generate-cdn-vocab/
 3. **自动去重**：每次选词时自动排除缓存中已有的词，确保不会重复
 4. **智能推荐**：如果候选词与历史重复，自动从词库中推荐替代词
 
-> 如需重置去重记录，删除 `E:\CDN-vocabulary\cache\__vocab_cache.json` 即可。下次生成时会自动创建新的空缓存。
+> 如需重置去重记录，删除 `E:\CDN-vocabulary\cache\__vocab_cache.json` 即可。下次生成时会自动创建新的空缓存。若想连同生成的文档和浏览器学习进度一起彻底清空，直接运行 `E:\CDN-vocabulary\reset.bat`（见第 12 节）。
 
 ## 8. 自定义配置
 
@@ -217,3 +228,27 @@ generate-cdn-vocab/
 4. 首次使用时会自动创建 `E:\CDN-vocabulary\` 输出目录
 
 > 提示：如果接收方的 Claude Code skills 目录路径不同，需要调整解压位置。可以用 `mcp__skills__skills action="init" name="generate-cdn-vocab"` 先创建空 skill 目录，再用 skill 文件覆盖。
+
+## 12. 全量重置（Reset.bat）
+
+首次生成词汇时，`E:\CDN-vocabulary\` 下会自动创建 `reset.bat`，用于一键清空所有学习数据。
+
+### 用法
+
+双击 `reset.bat`（或在命令行执行）即可。脚本会：
+
+1. 弹出**两次 Y/N 确认**（防止误删，任一取消则终止、不触碰任何文件）
+2. 删除 `docx\`、`html\`、`cache\` 下的所有文件（.docx、.html、`__vocab_cache.json`、`__word_archive.json`、`audio_cache` 音频缓存）
+3. 重建这三个空目录
+4. 生成 `reset_localstorage.html` 并自动用浏览器打开，清除浏览器 localStorage 中的学习进度（`cdn_vocab_mastered`、`cdn_sm2_schedule`）
+
+结束后 `E:\CDN-vocabulary\` 恢复为初始状态，下次生成会重新创建词库缓存。
+
+### 与页面内 Reset 按钮的区别
+
+| 方式 | 清除范围 |
+|------|---------|
+| HTML Dashboard 右上角 "Reset" 按钮 | 仅浏览器 localStorage 学习进度（不删任何文件） |
+| `reset.bat` | 文件（docx/html/cache）+ 浏览器学习进度，全部清空 |
+
+> 提示：`reset.bat` 不删除 `scripts\__category_map.json` 词库，重置后仍可正常生成新词汇。

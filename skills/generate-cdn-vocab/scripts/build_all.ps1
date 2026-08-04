@@ -16,6 +16,54 @@ param(
 $ErrorActionPreference = "Stop"
 $d = Split-Path -Parent $MyInvocation.MyCommand.Path
 
+# One-time bootstrap: ensure reset.bat exists at the vocab root (parent of OutputDir)
+function Ensure-ResetBat {
+    param([string]$Root)
+    $batPath = Join-Path $Root "reset.bat"
+    if (Test-Path -LiteralPath $batPath) { return }
+    if (-not (Test-Path -LiteralPath $Root)) { New-Item -ItemType Directory -Path $Root -Force | Out-Null }
+    $batContent = @'
+@echo off & setlocal
+echo =============================================
+echo   WARNING - CDN Vocab Full Reset
+echo =============================================
+echo.
+echo   This will permanently delete:
+echo     - All generated .docx files
+echo     - All generated .html files
+echo     - All cache and archive data
+echo     - Browser learning progress (localStorage)
+echo.
+echo =============================================
+echo.
+
+choice /c YN /m "First confirmation: Are you sure you want to reset?"
+if errorlevel 2 goto :cancelled
+echo.
+choice /c YN /m "Final confirmation: This CANNOT be undone. Proceed?"
+if errorlevel 2 goto :cancelled
+echo.
+echo Running reset...
+
+set "ROOT=%~dp0"
+cd /d "%TEMP%"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$r=$env:ROOT.TrimEnd('\'); $dirs=@('docx','html','cache'); foreach($d in $dirs){$p=Join-Path $r $d; if(Test-Path $p){Remove-Item (Join-Path $p '*') -Recurse -Force -ErrorAction SilentlyContinue; Remove-Item $p -Force -ErrorAction SilentlyContinue; Write-Host 'Cleaned:' $p}else{Write-Host 'Skipped:' $p}; New-Item -ItemType Directory -Path $p -Force|Out-Null}; $h=Join-Path $r 'reset_localstorage.html'; Remove-Item $h -Force -ErrorAction SilentlyContinue; $js='(function(){localStorage.removeItem(''cdn_vocab_mastered'');localStorage.removeItem(''cdn_sm2_schedule'');document.getElementById(''m'').innerHTML=''&#x91cd;&#x7f6e;&#x5df2;&#x5b8c;&#x6210;''})()'; $html='<!DOCTYPE html><html><head><meta charset=UTF-8><title>Reset</title></head><body style=text-align:center;padding-top:80px;font-family:sans-serif><h2 id=m>Resetting...</h2><script>'+$js+'</script></body></html>'; [System.IO.File]::WriteAllText($h,$html,[System.Text.UTF8Encoding]::new($false)); Write-Host ''; Write-Host '=== RESET COMPLETE ==='; Start-Process $h"
+
+echo.
+echo Done. Browser opened to clear localStorage.
+pause
+goto :eof
+
+:cancelled
+echo.
+echo Reset cancelled. No files were touched.
+pause
+'@
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllText($batPath, $batContent, $utf8NoBom)
+    Write-Output ("RESET_BAT: ensured " + $batPath)
+}
+
 # Phase 0: validate input JSON
 try {
     & (Join-Path $d "validate_input.ps1") -InputJson $InputJson
@@ -30,6 +78,10 @@ $InputJsonAbs = (Resolve-Path $InputJson).Path
 
 # Shared timestamp so .docx and .html filenames match
 $stamp = (Get-Date).ToString("yyyyMMdd_HHmmss")
+
+# Bootstrap reset.bat at the vocab root (idempotent; only written if missing)
+$rootDir = Split-Path -Parent $OutputDir
+Ensure-ResetBat -Root $rootDir
 
 # Phase 1: generate both output files in parallel
 $docxJob = Start-Job -Name "build_docx" -ScriptBlock {
