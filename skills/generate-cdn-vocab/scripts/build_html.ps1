@@ -162,11 +162,16 @@ if ($mergedMap.Count -gt 0) {
     $serializer = New-Object System.Web.Script.Serialization.JavaScriptSerializer
     $serializer.MaxJsonLength = 2147483647
     $archiveWordsJson = $serializer.Serialize((_ConvertToDict @($mergedMap.Values)))
+    $batchArr = @()
+    foreach ($it in $items) { $batchArr += $it.word }
+    $currentBatchJson = $serializer.Serialize([string[]]$batchArr)
 } else {
     $archiveWordsJson = "[]"
+    $currentBatchJson = "[]"
 }
 # Prevent "</script>" breakout when embedding JSON into an inline <script> block
 $archiveWordsJson = $archiveWordsJson -replace '</', '<\/'
+$currentBatchJson = $currentBatchJson -replace '</', '<\/'
 
 # audio map: word -> {us, uk} for current batch (used in review mode)
 $audioMap = @{}
@@ -352,7 +357,8 @@ foreach ($it in $items) {
 [void]$sb.AppendLine('<div style="background:#FFFFFF;border:1px solid #DADCE0;border-radius:8px;padding:10px 20px;margin-top:28px;margin-bottom:28px;display:flex;align-items:center;gap:10px;font-size:13px;color:#5F6368;">')
 [void]$sb.AppendLine('  <span style="font-weight:600;">Flashcard Review:</span>')
 [void]$sb.AppendLine('  <span id="reviewDueInfo" style="color:#1A73E8;font-weight:700;">Loading...</span>')
-[void]$sb.AppendLine('  <button onclick="startReview()" style="margin-left:auto;font-size:13px;padding:6px 16px;border-radius:4px;border:none;background:#1A73E8;color:#fff;cursor:pointer;font-weight:600;" id="startReviewBtn">Start Review</button>')
+[void]$sb.AppendLine('  <button onclick="startReview()" style="margin-left:auto;font-size:13px;padding:6px 16px;border-radius:4px;border:none;background:#1A73E8;color:#fff;cursor:pointer;font-weight:600;" id="startReviewBtn">History Review</button>')
+[void]$sb.AppendLine('  <button onclick="startTodayReview()" style="font-size:13px;padding:6px 16px;border-radius:4px;border:1px solid #1A73E8;background:#E8F0FE;color:#1A73E8;cursor:pointer;font-weight:600;" id="todayReviewBtn">Today Review</button>')
 [void]$sb.AppendLine('  <button onclick="endReview()" style="display:none;font-size:13px;padding:6px 16px;border-radius:4px;border:1px solid #dadce0;background:#f5f5f5;color:#888;cursor:pointer;font-weight:600;" id="exitReviewBtn">Exit Review</button>')
 [void]$sb.AppendLine('</div>')
 
@@ -436,6 +442,7 @@ $audioMapJson += "}"
 [void]$sb.AppendLine('var _MK="cdn_vocab_mastered",SM2_KEY="cdn_sm2_schedule";')
 # Review data from PS (needed by toggleMastered/updateDashboard)
 [void]$sb.AppendLine('var archiveWords = ' + $archiveWordsJson + ';')
+[void]$sb.AppendLine('var currentBatch = ' + $currentBatchJson + ';')
 [void]$sb.AppendLine('var currentAudio = ' + $audioMapJson + ';')
 # SM-2 schedule stored in localStorage (per-browser)
 [void]$sb.AppendLine('function loadSchedule(){try{return JSON.parse(localStorage.getItem(SM2_KEY)||"{}")}catch(e){return{}}}')
@@ -463,25 +470,27 @@ $audioMapJson += "}"
 # Shuffle
 [void]$sb.AppendLine('function shuffle(a){for(var i=a.length-1;i>0;i--){var j=Math.floor(Math.random()*(i+1));var t=a[i];a[i]=a[j];a[j]=t}return a}')
 # Build review pool: combine archive words with current batch audio
-[void]$sb.AppendLine('function buildReviewPool(){reviewSchedule=loadSchedule();var pool=[];var seen={};var today=new Date().toISOString().split("T")[0];')
-[void]$sb.AppendLine('for(var i=0;i<archiveWords.length;i++){var w=archiveWords[i];var key=w.word.toLowerCase();if(seen[key])continue;seen[key]=true;')
+[void]$sb.AppendLine('function buildReviewPool(mode){mode=mode||"history";reviewSchedule=loadSchedule();var pool=[];var seen={};var today=new Date().toISOString().split("T")[0];var batchSet={};if(mode==="today"){for(var bi=0;bi<currentBatch.length;bi++)batchSet[currentBatch[bi].toLowerCase()]=true}')
+[void]$sb.AppendLine('for(var i=0;i<archiveWords.length;i++){var w=archiveWords[i];var key=w.word.toLowerCase();if(seen[key])continue;seen[key]=true;if(mode==="today"&&!batchSet[key])continue;')
 [void]$sb.AppendLine('var sched=reviewSchedule[key];var due=!sched||!sched.nextReview||sched.nextReview<=today;')
 [void]$sb.AppendLine('var audio=currentAudio[w.word]||null;')
-[void]$sb.AppendLine('if(due)pool.push({word:w.word,ipa:w.ipa||"",category:w.category||"",catColor:getCatColor(w.category||""),meanings:w.meanings||[],usAudio:audio?audio.us:"",ukAudio:audio?audio.uk:"",nextReview:sched&&sched.nextReview?sched.nextReview:""})}')
-[void]$sb.AppendLine('pool.sort(function(a,b){var x=a.nextReview||"0000-00-00";var y=b.nextReview||"0000-00-00";return x<y?-1:x>y?1:0});if(!reviewShowAll)pool=pool.slice(0,50);return pool}')
+[void]$sb.AppendLine('if(mode==="today"||due)pool.push({word:w.word,ipa:w.ipa||"",category:w.category||"",catColor:getCatColor(w.category||""),meanings:w.meanings||[],usAudio:audio?audio.us:"",ukAudio:audio?audio.uk:"",nextReview:sched&&sched.nextReview?sched.nextReview:""})}')
+[void]$sb.AppendLine('pool.sort(function(a,b){var x=a.nextReview||"0000-00-00";var y=b.nextReview||"0000-00-00";return x<y?-1:x>y?1:0});if(!reviewShowAll&&mode!=="today")pool=pool.slice(0,50);return pool}')
 # Update due info display
 [void]$sb.AppendLine('function updateDueInfo(){var today=new Date().toISOString().split("T")[0];var sched=loadSchedule();var due=0;for(var i=0;i<archiveWords.length;i++){var key=archiveWords[i].word.toLowerCase();var sc=sched[key];if(!sc||!sc.nextReview||sc.nextReview<=today)due++}document.getElementById("reviewDueInfo").textContent=due+" words due today";var btn=document.getElementById("reviewAllBtn");if(due>50){if(!btn){var b=document.createElement("button");b.id="reviewAllBtn";b.textContent="Review all";b.style.cssText="font-size:12px;padding:4px 10px;border-radius:4px;border:1px solid #1A73E8;background:#fff;color:#1A73E8;cursor:pointer;font-weight:600;";b.onclick=reviewAllWords;var si=document.getElementById("reviewDueInfo");if(si&&si.parentNode)si.parentNode.insertBefore(b,si.nextSibling)}}else if(btn){btn.parentNode.removeChild(btn)}}')
 [void]$sb.AppendLine('function reviewAllWords(){reviewShowAll=true;startReview()}')
 [void]$sb.AppendLine('updateDueInfo();')
 # Start review
-[void]$sb.AppendLine('function startReview(){var pool=buildReviewPool();if(pool.length===0){alert("No words available for review. Generate some vocabulary first!");return}')
+[void]$sb.AppendLine('function enterReview(pool){if(pool.length===0){alert("No words available for review.");return}')
 [void]$sb.AppendLine('reviewAllCards=shuffle(pool.slice());reviewQueue=reviewAllCards.slice();reviewMastered={};reviewAttempts={};reviewCorrect=0;reviewWrong=0;reviewFlipped=false;reviewUpdatedSchedule={};reviewOriginalSchedule=JSON.parse(JSON.stringify(reviewSchedule));')
 [void]$sb.AppendLine('document.getElementById("vocabListWrap").style.display="none";document.getElementById("reviewMode").style.display="";')
-[void]$sb.AppendLine('document.getElementById("startReviewBtn").style.display="none";document.getElementById("exitReviewBtn").style.display="";')
+[void]$sb.AppendLine('document.getElementById("startReviewBtn").style.display="none";document.getElementById("todayReviewBtn").style.display="none";document.getElementById("exitReviewBtn").style.display="";')
 [void]$sb.AppendLine('document.getElementById("reviewDoneScreen").style.display="none";')
 [void]$sb.AppendLine('document.getElementById("reviewScoreCorrect").textContent="0";document.getElementById("reviewScoreWrong").textContent="0";')
 [void]$sb.AppendLine('document.getElementById("reviewCardOuter").style.display="";var f=document.getElementById("reviewFront"),b=document.getElementById("reviewBack");f.style.transition="none";f.style.transitionDelay="0s";b.style.transition="none";b.style.transitionDelay="0s";f.style.transform="perspective(1000px) rotateY(0deg)";b.style.transform="perspective(1000px) rotateY(-90deg)";')
 [void]$sb.AppendLine('reviewRenderCard()}')
+[void]$sb.AppendLine('function startReview(){enterReview(buildReviewPool("history"))}')
+[void]$sb.AppendLine('function startTodayReview(){enterReview(buildReviewPool("today"))}')
 # Render card
 [void]$sb.AppendLine('function reviewRenderCard(){if(reviewQueue.length===0){reviewShowDone();return}')
 [void]$sb.AppendLine('reviewCurrent=reviewQueue.shift();var c=reviewCurrent;')
@@ -533,7 +542,7 @@ $audioMapJson += "}"
 # End review (back to vocab list)
 [void]$sb.AppendLine('function endReview(){reviewShowAll=false;var _fs=loadSchedule();for(var _k in reviewUpdatedSchedule){_fs[_k]=reviewUpdatedSchedule[_k];}saveSchedule(_fs);')
 [void]$sb.AppendLine('document.getElementById("reviewMode").style.display="none";document.getElementById("vocabListWrap").style.display="";')
-[void]$sb.AppendLine('document.getElementById("startReviewBtn").style.display="";document.getElementById("exitReviewBtn").style.display="none";')
+[void]$sb.AppendLine('document.getElementById("startReviewBtn").style.display="";document.getElementById("todayReviewBtn").style.display="";document.getElementById("exitReviewBtn").style.display="none";')
 [void]$sb.AppendLine('updateDueInfo();updateDashboard()}')
 # Keyboard
 [void]$sb.AppendLine('document.addEventListener("keydown",function(e){if(document.getElementById("reviewMode").style.display==="none")return;if(document.getElementById("reviewDoneScreen").style.display!=="none")return;')
